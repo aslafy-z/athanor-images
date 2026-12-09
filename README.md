@@ -19,7 +19,3 @@ It runs daily and builds `main` when its head has no image yet. Run it by hand
 
 `linux/amd64` only. Both projects are GPL-3.0: the sources for each image are
 the upstream commit its tag names.
-
-A package pushed from a private repository is private. Make both packages
-public once (Package settings → Change visibility), or give the cluster a pull
-secret.
