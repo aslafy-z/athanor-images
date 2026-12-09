@@ -1,7 +1,8 @@
 name: build
 
-# Builds Athanor (u2p-node) and its curator from git.u2p.network, which
-# publishes no image: its CI builds one for its tests with kaniko --no-push.
+# Builds Athanor (u2p-node), its curator and its Tor container from
+# git.u2p.network, which publishes no image: its CI builds one for its tests
+# with kaniko --no-push.
 # The curator is built at the commit u2p-node's `curator` submodule pins, so
 # the pair always matches what upstream tested together.
 
@@ -48,6 +49,7 @@ jobs:
           owner="${GITHUB_REPOSITORY_OWNER,,}"
           echo "node_image=$REGISTRY/$owner/athanor" >> "$GITHUB_OUTPUT"
           echo "curator_image=$REGISTRY/$owner/athanor-curator" >> "$GITHUB_OUTPUT"
+          echo "tor_image=$REGISTRY/$owner/athanor-tor" >> "$GITHUB_OUTPUT"
 
           git init -q node
           git -C node remote add origin "$UPSTREAM/u2p-node.git"
@@ -69,9 +71,10 @@ jobs:
           echo "skip=false" >> "$GITHUB_OUTPUT"
           if [ "$FORCE" != "true" ] && \
              docker manifest inspect "$REGISTRY/$owner/athanor:$node_sha" >/dev/null 2>&1 && \
-             docker manifest inspect "$REGISTRY/$owner/athanor-curator:$curator_sha" >/dev/null 2>&1; then
+             docker manifest inspect "$REGISTRY/$owner/athanor-curator:$curator_sha" >/dev/null 2>&1 && \
+             docker manifest inspect "$REGISTRY/$owner/athanor-tor:$node_sha" >/dev/null 2>&1; then
             echo "skip=true" >> "$GITHUB_OUTPUT"
-            echo "Both images exist already, nothing to build." >> "$GITHUB_STEP_SUMMARY"
+            echo "All images exist already, nothing to build." >> "$GITHUB_STEP_SUMMARY"
           fi
 
       - uses: docker/setup-buildx-action@v3
@@ -127,3 +130,22 @@ jobs:
             org.opencontainers.image.url=https://git.u2p.network/u2p/u2p-curator
           cache-from: type=gha,scope=curator
           cache-to: type=gha,scope=curator,mode=max
+
+      - name: Build and push athanor-tor
+        if: steps.resolve.outputs.skip != 'true'
+        uses: docker/build-push-action@v6
+        with:
+          context: node/config/tor
+          file: node/config/tor/Containerfile
+          platforms: linux/amd64
+          push: true
+          provenance: false
+          tags: |
+            ${{ steps.resolve.outputs.tor_image }}:${{ steps.resolve.outputs.node_sha }}
+            ${{ (inputs.ref == '' || inputs.ref == 'main') && format('{0}:latest', steps.resolve.outputs.tor_image) || '' }}
+          labels: |
+            org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
+            org.opencontainers.image.revision=${{ steps.resolve.outputs.node_sha }}
+            org.opencontainers.image.url=https://git.u2p.network/u2p/u2p-node
+          cache-from: type=gha,scope=tor
+          cache-to: type=gha,scope=tor,mode=max
