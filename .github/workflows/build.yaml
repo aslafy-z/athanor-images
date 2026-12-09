@@ -1,0 +1,129 @@
+name: build
+
+# Builds Athanor (u2p-node) and its curator from git.u2p.network, which
+# publishes no image: its CI builds one for its tests with kaniko --no-push.
+# The curator is built at the commit u2p-node's `curator` submodule pins, so
+# the pair always matches what upstream tested together.
+
+on:
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: u2p-node branch, tag or commit to build
+        default: main
+      force:
+        description: Rebuild even when the image already exists
+        type: boolean
+        default: false
+  schedule:
+    - cron: "17 4 * * *"
+  push:
+    branches: [main]
+    paths: [.github/workflows/build.yaml]
+
+permissions: {}
+
+concurrency:
+  group: build
+  cancel-in-progress: false
+
+env:
+  UPSTREAM: https://git.u2p.network/u2p
+  REGISTRY: ghcr.io
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - name: Resolve the upstream commits
+        id: resolve
+        env:
+          REF: ${{ inputs.ref || 'main' }}
+          FORCE: ${{ inputs.force || false }}
+        run: |
+          set -euo pipefail
+          owner="${GITHUB_REPOSITORY_OWNER,,}"
+          echo "node_image=$REGISTRY/$owner/athanor" >> "$GITHUB_OUTPUT"
+          echo "curator_image=$REGISTRY/$owner/athanor-curator" >> "$GITHUB_OUTPUT"
+
+          git init -q node
+          git -C node remote add origin "$UPSTREAM/u2p-node.git"
+          git -C node fetch -q --depth 1 origin "$REF"
+          git -C node checkout -q FETCH_HEAD
+          node_sha="$(git -C node rev-parse HEAD)"
+          curator_sha="$(git -C node ls-tree HEAD curator | awk '{print $3}')"
+          test -n "$curator_sha"
+          echo "node_sha=$node_sha" >> "$GITHUB_OUTPUT"
+          echo "curator_sha=$curator_sha" >> "$GITHUB_OUTPUT"
+          echo "node_date=$(git -C node show -s --format=%cI HEAD)" >> "$GITHUB_OUTPUT"
+          echo "u2p-node $node_sha, curator $curator_sha" >> "$GITHUB_STEP_SUMMARY"
+
+          git init -q curator
+          git -C curator remote add origin "$UPSTREAM/u2p-curator.git"
+          git -C curator fetch -q --depth 1 origin "$curator_sha"
+          git -C curator checkout -q FETCH_HEAD
+
+          echo "skip=false" >> "$GITHUB_OUTPUT"
+          if [ "$FORCE" != "true" ] && \
+             docker manifest inspect "$REGISTRY/$owner/athanor:$node_sha" >/dev/null 2>&1 && \
+             docker manifest inspect "$REGISTRY/$owner/athanor-curator:$curator_sha" >/dev/null 2>&1; then
+            echo "skip=true" >> "$GITHUB_OUTPUT"
+            echo "Both images exist already, nothing to build." >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+      - uses: docker/setup-buildx-action@v3
+        if: steps.resolve.outputs.skip != 'true'
+
+      - uses: docker/login-action@v3
+        if: steps.resolve.outputs.skip != 'true'
+        with:
+          registry: ${{ env.REGISTRY }}
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Build and push athanor
+        if: steps.resolve.outputs.skip != 'true'
+        uses: docker/build-push-action@v6
+        with:
+          context: node
+          file: node/containers/Containerfile
+          platforms: linux/amd64
+          push: true
+          provenance: false
+          build-args: |
+            GIT_VERSION=${{ steps.resolve.outputs.node_sha }}
+            GIT_COMMIT=${{ steps.resolve.outputs.node_sha }}
+            BUILD_DATE=${{ steps.resolve.outputs.node_date }}
+            CURATOR_COMMIT=${{ steps.resolve.outputs.curator_sha }}
+          tags: |
+            ${{ steps.resolve.outputs.node_image }}:${{ steps.resolve.outputs.node_sha }}
+            ${{ (inputs.ref == '' || inputs.ref == 'main') && format('{0}:latest', steps.resolve.outputs.node_image) || '' }}
+          labels: |
+            org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
+            org.opencontainers.image.revision=${{ steps.resolve.outputs.node_sha }}
+            org.opencontainers.image.url=https://git.u2p.network/u2p/u2p-node
+            org.opencontainers.image.licenses=GPL-3.0
+          cache-from: type=gha,scope=athanor
+          cache-to: type=gha,scope=athanor,mode=max
+
+      - name: Build and push athanor-curator
+        if: steps.resolve.outputs.skip != 'true'
+        uses: docker/build-push-action@v6
+        with:
+          context: curator
+          file: curator/Dockerfile
+          platforms: linux/amd64
+          push: true
+          provenance: false
+          tags: |
+            ${{ steps.resolve.outputs.curator_image }}:${{ steps.resolve.outputs.curator_sha }}
+            ${{ (inputs.ref == '' || inputs.ref == 'main') && format('{0}:latest', steps.resolve.outputs.curator_image) || '' }}
+          labels: |
+            org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
+            org.opencontainers.image.revision=${{ steps.resolve.outputs.curator_sha }}
+            org.opencontainers.image.url=https://git.u2p.network/u2p/u2p-curator
+          cache-from: type=gha,scope=curator
+          cache-to: type=gha,scope=curator,mode=max
